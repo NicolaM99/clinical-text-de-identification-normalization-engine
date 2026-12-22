@@ -1,26 +1,16 @@
 import json
-import sys
-import os
-
-# Ensure the workspace directory is in the import path
-sys.path.append(os.path.dirname(os.path.abspath(__file__)))
+from pathlib import Path
 
 from main import app
 
-def generate_openapi():
+
+def generate_openapi() -> None:
     print("Generating OpenAPI schema from FastAPI...")
-    
-    # Retrieve the OpenAPI schema dictionary
-    # FastAPI automatically generates the schema based on Pydantic models and endpoint definitions
     openapi_schema = app.openapi()
-    
-    # Define target path
-    output_file = "openapi.json"
-    
-    with open(output_file, "w", encoding="utf-8") as f:
-        json.dump(openapi_schema, f, indent=2)
-        
-    print(f"Successfully exported OpenAPI schema to: {os.path.abspath(output_file)}")
+    output_file = Path("openapi.json")
+    output_file.write_text(json.dumps(openapi_schema, indent=2) + "\n", encoding="utf-8")
+    print(f"Successfully exported OpenAPI schema to: {output_file.resolve()}")
+
 
 if __name__ == "__main__":
     generate_openapi()

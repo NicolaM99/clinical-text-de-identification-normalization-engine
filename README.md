@@ -18,11 +18,13 @@ Rather than loading neural sequence-labeling models, this service uses pre-compi
 
 ## Features & Rule Catalog
 
-- **Pattern-Based Redaction:** Replaces matched patterns with four standardized placeholder tokens:
-  - `[REDACTED_ID]` — US SSN formats (`\d{3}-\d{2,3}-\d{4}`), Italian tax codes (*Codice Fiscale*), and labeled numeric identifiers (`MRN`, `SSN`, `ID`, `Patient ID`, `Record No`, `No.`, `Codice Paziente`).
-  - `[REDACTED_NAME]` — Title-prefixed capitalized names (`Patient`, `Doctor`, `Physician`, `Dr.`, `Mr.`, `Mrs.`, `Ms.`, `Name`, `Paziente`, `Medico`, `Dr.ssa`).
+- **Pattern-Based Redaction:** Replaces matched patterns with standardized placeholder tokens:
+  - `[REDACTED_ID]` — US SSN formats (`\d{3}-\d{2}-\d{4}`), Italian tax codes (*Codice Fiscale*), and labeled numeric identifiers (`MRN`, `SSN`, `ID`, `Patient ID`, `Record No`, `No.`, `Codice Paziente`).
+  - `[REDACTED_NAME]` — Title-prefixed capitalized names (`Patient`, `Doctor`, `Physician`, `Dr.`, `Mr.`, `Mrs.`, `Ms.`, `Name`, `Paziente`, `Medico`, `Dr.ssa`), including hyphenated, apostrophized, and Unicode Latin names.
   - `[REDACTED_DATE]` — Numeric (`MM/DD/YYYY`, `YYYY-MM-DD`) and written English dates (`Month DD, YYYY` / `DD Month YYYY`).
-  - `[REDACTED_HOSPITAL]` — Facility phrases ending in `Hospital`, `Clinic`, `Medical Center`, `Sanatorio`, `Ospedale`, `Policlinico`, or `Clinica`.
+  - `[REDACTED_EMAIL]` — Standard email addresses (`local@domain.tld`).
+  - `[REDACTED_PHONE]` — International (`+CC ...`) and 10-digit North American telephone formats.
+  - `[REDACTED_HOSPITAL]` — Facility phrases in Italian/European prefix form (`Ospedale`, `Policlinico`, `Clinica`, `Sanatorio`) and English/International suffix form (`Hospital`, `Clinic`, `Medical Center`, `Health Center`, `University Hospital`, `General Hospital`).
 - **Clinical Shorthand Normalization:** Case-insensitive word-boundary expansion across **28 shorthand patterns** (`27` canonical medical expansions).
 - **Boundary-Aware Character Chunking:** Splits sanitized text along paragraph (`\n\n`), sentence (`.!?`), and whitespace boundaries up to a configurable character budget.
 
@@ -61,7 +63,24 @@ uvicorn main:app --host 127.0.0.1 --port 8000
 ```
 
 - Interactive Swagger UI: `http://127.0.0.1:8000/docs`
+- OpenAPI 3.1 specification: [`openapi.json`](openapi.json) (regenerated via `python export_openapi.py`)
 - Health check endpoint: `http://127.0.0.1:8000/health`
+
+### 3. Run Locally with Docker
+
+The container image builds on `python:3.10-slim`, runs as a dedicated non-root user (`appuser`), and exposes port `8080`:
+
+```bash
+docker build -t clinical-text-engine .
+docker run --rm -p 8080:8080 clinical-text-engine
+```
+
+### 4. Local Test Suite & Linting
+
+```bash
+ruff check .
+pytest -v
+```
 
 ---
 
@@ -79,7 +98,7 @@ Redacts matched identifier patterns, expands recognized clinical abbreviations, 
 
 | Field | Type | Constraints / Default | Semantics |
 | :--- | :--- | :--- | :--- |
-| `clinical_note` | `string` | *Required*, non-empty | Raw clinical note text (whitespace-only inputs return `HTTP 400`). |
+| `clinical_note` | `string` | *Required*, non-empty, max `100,000` chars | Raw clinical note text (whitespace-only inputs return `HTTP 400`; payloads over `100,000` chars return `HTTP 422` without echoing raw input). |
 | `max_tokens` | `integer` | Optional, default `500` (`50`–`5000`) | **Character-length budget (`max_chars`) per output chunk** (named `max_tokens` for API compatibility; measures UTF-8 string length in characters, not LLM subword tokens. Empty/null values coerce to `500`; out-of-range integers return `HTTP 422`). |
 
 #### Verified Local Request & Response Example
@@ -138,10 +157,10 @@ with httpx.Client(timeout=10.0) as client:
 
 In isolated local ASGI testing across 50 concurrent synthetic clinical notes (`concurrency = 10`), all 50 requests returned `HTTP 200` with ~13.6 ms mean local in-process execution time and 100% abbreviation expansion accuracy, while highlighting important **rule-based boundaries** users must account for:
 
-- **Name & Facility Regex Scope:** Name redaction requires an explicit title prefix (`Patient`, `Dr.`, `Paziente`, etc.) followed by space-separated capitalized words; unprefixed names, all-uppercase names, and hyphenated given names (`Jean-Pierre Doe`) are not fully captured. Conversely, the English/Italian facility suffix pattern (`[A-Za-z0-9\s']+(?:Hospital|Clinic|...)`) can consume preceding words in the same clause while leaving post-keyword Italian facility names (e.g., `Clinica <Name>`) unredacted.
-- **No Contact-Detail Patterns:** Telephone numbers, email addresses, and street addresses are **not** matched by `main.py`.
-- **Whitespace Chunk Splitting:** `chunk_text()` splits on paragraphs, sentences, and spaces; a single contiguous non-whitespace string exceeding `max_tokens` characters is emitted intact rather than split mid-token.
-- **Deployment & Test Configuration Notes:** `Dockerfile` uses `python:3.10-slim` (`PORT=8080`), `.python-version` specifies `3.11`, and `project.toml` targets Google Cloud Buildpacks (`3.13.x`), while `main.handler = Mangum(app)` supports AWS Lambda. When running [`stress_test.py`](stress_test.py) locally, point its target URL to `http://127.0.0.1:8000` and keep TLS verification enabled for any remote HTTPS endpoint. Always test exclusively with synthetic data.
+- **Name, Contact & Facility Regex Scope:** Name redaction requires an explicit title prefix (`Patient`, `Dr.`, `Paziente`, etc.) followed by capitalized tokens (supporting hyphens, apostrophes, and NFC-normalized Unicode diacritics); unprefixed names, all-uppercase names, and free-form street addresses are **not** captured.
+- **Chunking & Input Limits:** `chunk_text()` splits on paragraphs, sentences, whitespace, and hard character slices for unbroken tokens exceeding `max_tokens`, guaranteeing `len(chunk.text) <= max_tokens`. Requests exceeding `100,000` characters are rejected with `HTTP 422`.
+- **Application Security & Log Hygiene:** Input payloads are capped at `100,000` characters (`HTTP 422`), custom `422`/`500` handlers strip raw `"input"` payloads and log only structured error types so raw clinical text is never emitted in logs or HTTP error responses, and setting `RAPIDAPI_PROXY_SECRET` enables opt-in constant-time verification of `X-RapidAPI-Proxy-Secret`.
+- **Source-Only Status & Cloud Deployment Reference:** No public Cloud Run or RapidAPI hosted instance is currently active; the project is maintained for local reproducibility via FastAPI, OpenAPI 3.1, and Docker. Cloud packaging files (`Dockerfile`, `project.toml` for Google Cloud Buildpacks, `main.handler = Mangum(app)` for AWS Lambda, and the manual `workflow_dispatch` `.github/workflows/rapidapi-sync.yml` spec-sync workflow) are preserved as reference configurations for self-hosted deployments. When running [`stress_test.py`](stress_test.py) locally, set `CLINICAL_API_URL=http://127.0.0.1:8000/api/v1/clinical-sanitize` and test exclusively with synthetic data.
 
 ---
 

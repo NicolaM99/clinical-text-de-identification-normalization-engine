@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Clinical Text De-Identification & Normalization Engine",
-    "description": "Production-ready serverless API for clinical note processing.",
+    "description": "Rule-based FastAPI service for clinical text de-identification, abbreviation normalization, and chunking.",
     "version": "1.0.0"
   },
   "paths": {
@@ -16,7 +16,11 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Health Check Health Get"
+                }
               }
             }
           }
@@ -89,6 +93,7 @@
         "properties": {
           "clinical_note": {
             "type": "string",
+            "maxLength": 100000,
             "title": "Clinical Note",
             "description": "Raw, unstructured clinical note to be de-identified and normalized.",
             "examples": [
@@ -126,11 +131,7 @@
             "default": "success"
           },
           "metadata": {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/MetadataInfo"
-              }
-            ],
+            "$ref": "#/components/schemas/MetadataInfo",
             "description": "Execution metadata."
           },
           "sanitized_text": {
@@ -220,6 +221,13 @@
           "type": {
             "type": "string",
             "title": "Error Type"
+          },
+          "input": {
+            "title": "Input"
+          },
+          "ctx": {
+            "type": "object",
+            "title": "Context"
           }
         },
         "type": "object",
