@@ -28,6 +28,9 @@ def sync_definition() -> None:
     max_retries = 5
     backoff_time = 2.0
     spec_path = Path("openapi.json")
+    if not spec_path.is_file():
+        print(f"Error: OpenAPI specification file not found at '{spec_path.resolve()}'.")
+        sys.exit(1)
 
     for attempt in range(1, max_retries + 1):
         try:

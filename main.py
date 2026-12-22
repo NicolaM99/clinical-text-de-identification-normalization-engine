@@ -4,10 +4,16 @@ import logging
 import os
 import re
 import time
+import unicodedata
 
 from fastapi import Depends, FastAPI, HTTPException, Request, status
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 from mangum import Mangum
 from pydantic import BaseModel, Field, field_validator
+
+MAX_CLINICAL_NOTE_CHARS = 100_000
 
 # --- Structured Logging Setup ---
 logging.basicConfig(level=logging.INFO)
@@ -40,6 +46,7 @@ def verify_optional_proxy_secret(request: Request) -> None:
 class ClinicalSanitizeRequest(BaseModel):
     clinical_note: str = Field(
         ...,
+        max_length=MAX_CLINICAL_NOTE_CHARS,
         description="Raw, unstructured clinical note to be de-identified and normalized.",
         examples=[
             "Patient: John Doe, 45yo male, presented to Boston Medical Center on 10/12/2021. SSN: 000-12-3456. Complaining of SOB."
@@ -126,8 +133,11 @@ class ClinicalSanitizer:
         ]
 
         # 2. Pre-compiled De-identification Regexes
-        # SSN & Codice Fiscale
-        self.ssn_re = re.compile(r"\b\d{3}-\d{2,3}-\d{4}\b")
+        # Emails
+        self.email_re = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
+
+        # SSN (US 3-2-4 format) & Codice Fiscale
+        self.ssn_re = re.compile(r"\b\d{3}-\d{2}-\d{4}\b")
         self.cf_re = re.compile(
             r"\b[A-Z]{6}\d{2}[A-EHLMPR-T][0-9LMNPQRSTV]{2}[A-Z][0-9LMNPQRSTV]{3}[A-Z]\b",
             re.IGNORECASE,
@@ -147,6 +157,13 @@ class ClinicalSanitizer:
             re.IGNORECASE,
         )
 
+        # Phone numbers (international +CC ... and 10-digit North American formats).
+        # Runs after SSN, IDs, and Dates to avoid collisions with 9-digit SSNs, dates, or vitals (e.g. 120/80).
+        self.phone_re = re.compile(
+            r"(?<!\w)\+\d{1,3}[ \t.-](?:\(\d{1,4}\)[ \t.-]?)?\d{2,4}[ \t.-]\d{3,8}(?:[ \t.-]\d{2,4})?\b"
+            r"|(?:\(\d{3}\)[ \t.-]?|\b\d{3}[ \t.-])\d{3}[ \t.-]\d{4}\b"
+        )
+
         # IDs (MRN, SSN, ID, Patient ID, Record No, etc.)
         self.ids_re = re.compile(
             r"\b(?:MRN|SSN|ID|Patient ID|Record No|No\.|Codice Paziente)\s*[:#-]?\s*[\d-]+\b",
@@ -164,12 +181,13 @@ class ClinicalSanitizer:
         )
         non_name_next = (
             r"(?!(?:Admitted|Presented|Complaining|Diagnosed|Treated|Discharged|Referred|"
-            r"Scheduled|History|Follow|Clinical|Prescribed|Date|Phone|Email|Italian|DOB|SSN|MRN)\b)"
+            r"Scheduled|History|Follow|Clinical|Prescribed|Reported|Denies|Stable|Summary|"
+            r"Assessment|Plan|Date|Phone|Email|Italian|DOB|SSN|MRN)\b)"
         )
         self.prefixed_names_re = re.compile(
             rf"\b((?i:Dr\.ssa|Doctor|Physician|Patient|Paziente|Medico|Name|Mrs\.|Mr\.|Ms\.|Dr\.|Dr))"
-            rf"(\s*:?[ \t]+)"
-            rf"({name_token}(?:[ \t]+{non_name_next}{name_token}){{0,2}})"
+            rf"([ \t]*:?[ \t]+)"
+            rf"({non_name_next}{name_token}(?:[ \t]+{non_name_next}{name_token}){{0,2}})"
         )
 
         # Hospitals, clinics, and medical centers:
@@ -179,24 +197,37 @@ class ClinicalSanitizer:
             rf"\b(?:Ospedale|Policlinico|Clinica|Sanatorio)(?:[ \t]+{hosp_word}){{1,4}}\b"
         )
         # 2) English/International suffix form (e.g., "Boston Medical Center", "St. Jude General Hospital")
-        # Consumes only capitalized proper-noun tokens immediately preceding the facility suffix.
+        # Consumes only capitalized proper-noun tokens immediately preceding the facility suffix,
+        # avoiding leading sentence prepositions/articles (e.g., "In Hospital", "The Clinic").
+        non_hosp_lead = r"(?!(?:The|At|In|On|To|From|By|For|With|Under|After|Before|During)\b)"
         self.hospitals_suffix_re = re.compile(
-            rf"\b(?:(?:St\.|Mount|Mt\.|[{upper}][{lower}.'-]+)[ \t]+){{1,4}}"
+            rf"\b{non_hosp_lead}(?:(?:St\.|Mount|Mt\.|[{upper}][{lower}.'-]+)[ \t]+){{1,4}}"
             r"(?:General[ \t]+Hospital|Medical[ \t]+Center|Health[ \t]+Center|University[ \t]+Hospital|Hospital|Clinic)\b"
         )
 
         # Stray punctuation or dangling symbols (orphan hyphens, dashes, slashes, etc.)
         self.orphan_re = re.compile(r"[ \t]+[-–—_/\\*]{1,3}[ \t]+")
 
+        # Sentence boundary splitter for chunk_text (avoids splitting on titles like Dr., Mr.)
+        self.sentence_end_re = re.compile(
+            r"(?<!\bDr)(?<!\bMr)(?<!\bMrs)(?<!\bMs)(?<!\bProf)(?<!\bvs)(?<!\b[A-Z])(?<=[.!?])\s+"
+        )
+
     def de_identify(self, text: str) -> str:
-        # Step 1: Mask SSN and Tax ID
+        # Canonical NFC normalization so decomposed diacritics (e.g. Jose\u0301) match Latin ranges
+        text = unicodedata.normalize("NFC", text)
+
+        # Step 1: Mask Email addresses first to prevent partial name/abbreviation collisions
+        text = self.email_re.sub("[REDACTED_EMAIL]", text)
+
+        # Step 2: Mask SSN and Tax ID
         text = self.ssn_re.sub("[REDACTED_ID]", text)
         text = self.cf_re.sub("[REDACTED_ID]", text)
 
-        # Step 2: Mask Patient IDs / MRN
+        # Step 3: Mask Patient IDs / MRN
         text = self.ids_re.sub("[REDACTED_ID]", text)
 
-        # Step 3: Mask prefixed Patient/Doctor names (preserving prefix and colon formatting)
+        # Step 4: Mask prefixed Patient/Doctor names (preserving prefix and colon formatting)
         text = self.prefixed_names_re.sub(
             lambda m: (
                 f"{m.group(1)}: [REDACTED_NAME]"
@@ -206,13 +237,16 @@ class ClinicalSanitizer:
             text,
         )
 
-        # Step 4: Mask Dates
+        # Step 5: Mask Dates
         text = self.date_re1.sub("[REDACTED_DATE]", text)
         text = self.date_re2.sub("[REDACTED_DATE]", text)
         text = self.date_re3.sub("[REDACTED_DATE]", text)
         text = self.date_re4.sub("[REDACTED_DATE]", text)
 
-        # Step 5: Mask Hospital/Clinic Names (prefix and suffix forms without swallowing prose)
+        # Step 6: Mask Phone numbers (after SSN/IDs/Dates)
+        text = self.phone_re.sub("[REDACTED_PHONE]", text)
+
+        # Step 7: Mask Hospital/Clinic Names (prefix and suffix forms without swallowing prose)
         text = self.hospitals_prefix_re.sub("[REDACTED_HOSPITAL]", text)
         text = self.hospitals_suffix_re.sub("[REDACTED_HOSPITAL]", text)
 
@@ -240,6 +274,11 @@ class ClinicalSanitizer:
         return text, sorted(set(found_terms))
 
     def chunk_text(self, text: str, max_chars: int = 500) -> list[ChunkItem]:
+        if max_chars <= 0:
+            raise ValueError("max_chars must be a positive integer.")
+        if not text or not text.strip():
+            return []
+
         paragraphs = text.split("\n\n")
         units: list[str] = []
 
@@ -253,11 +292,7 @@ class ClinicalSanitizer:
                 units.append(para)
             else:
                 # If paragraph exceeds max_chars, split into sentences
-                # Neg lookbehinds to prevent splitting on titles (e.g. Dr., Mr.)
-                sentence_end = re.compile(
-                    r"(?<!\bDr)(?<!\bMr)(?<!\bMrs)(?<!\bMs)(?<!\bProf)(?<!\bvs)(?<!\b[A-Z])(?<=[.!?])\s+"
-                )
-                sentences = sentence_end.split(para)
+                sentences = self.sentence_end_re.split(para)
                 for sentence in sentences:
                     sentence = sentence.strip()
                     if not sentence:
@@ -266,16 +301,29 @@ class ClinicalSanitizer:
                     if len(sentence) <= max_chars:
                         units.append(sentence)
                     else:
-                        # Fallback: if sentence itself is longer than max_chars, split on space
-                        words = sentence.split(" ")
+                        # Fallback: if sentence itself is longer than max_chars, split on whitespace
+                        # and hard-slice any single unbroken token exceeding max_chars.
+                        words = sentence.split()
                         current_sub: list[str] = []
+                        current_sub_len = 0
                         for word in words:
-                            if sum(len(w) + 1 for w in current_sub) + len(word) <= max_chars:
-                                current_sub.append(word)
-                            else:
+                            if len(word) > max_chars:
                                 if current_sub:
                                     units.append(" ".join(current_sub))
+                                    current_sub = []
+                                    current_sub_len = 0
+                                for idx in range(0, len(word), max_chars):
+                                    units.append(word[idx : idx + max_chars])
+                                continue
+
+                            sep_len = 1 if current_sub else 0
+                            if current_sub_len + sep_len + len(word) <= max_chars:
+                                current_sub.append(word)
+                                current_sub_len += sep_len + len(word)
+                            else:
+                                units.append(" ".join(current_sub))
                                 current_sub = [word]
+                                current_sub_len = len(word)
                         if current_sub:
                             units.append(" ".join(current_sub))
 
@@ -317,6 +365,22 @@ app = FastAPI(
 
 # Instantiate the engine globally to leverage warm serverless execution contexts
 engine = ClinicalSanitizer()
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_exception_handler(
+    _request: Request, exc: RequestValidationError
+) -> JSONResponse:
+    """Return standard 422 details without echoing raw clinical_note input payloads."""
+    sanitized_errors = [
+        {k: v for k, v in err.items() if k != "input"}
+        for err in exc.errors()
+    ]
+    log_error("validation_failure", {"error_count": len(sanitized_errors)})
+    return JSONResponse(
+        status_code=getattr(status, "HTTP_422_UNPROCESSABLE_CONTENT", 422),
+        content={"detail": jsonable_encoder(sanitized_errors)},
+    )
 
 
 @app.get("/health", status_code=status.HTTP_200_OK)
@@ -383,11 +447,11 @@ async def sanitize_clinical_text(request: ClinicalSanitizeRequest) -> ClinicalSa
 
     except HTTPException:
         raise
-    except (ValueError, TypeError, re.error) as exc:
-        log_error("internal_processing_error", {"error": str(exc)})
+    except Exception as exc:
+        log_error("internal_processing_error", {"error_type": type(exc).__name__})
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"An internal error occurred while processing the clinical note: {exc}",
+            detail="An internal error occurred while processing the clinical note.",
         ) from exc
 
 

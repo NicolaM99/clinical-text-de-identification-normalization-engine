@@ -93,6 +93,7 @@
         "properties": {
           "clinical_note": {
             "type": "string",
+            "maxLength": 100000,
             "title": "Clinical Note",
             "description": "Raw, unstructured clinical note to be de-identified and normalized.",
             "examples": [

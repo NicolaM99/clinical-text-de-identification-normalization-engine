@@ -171,6 +171,7 @@ def generate_stress_dataset(num_notes: int = 50) -> list[dict[str, Any]]:
             "NAME": list({n for n in [p_name, d_name, p_first, p_last, d_first, d_last] if len(n) > 2}),
             "DATE": [dob_str, adm_str],
             "ID": [ssn_val, cf_val],
+            "PHONE": [phone_val],
         }
 
         dataset.append(

@@ -17,6 +17,10 @@ RUN pip install --no-cache-dir -r requirements.txt
 # Copy the application entry point
 COPY main.py .
 
+# Run as a non-root user for container runtime hardening
+RUN adduser --disabled-password --gecos "" appuser && chown -R appuser:appuser /app
+USER appuser
+
 # Expose the application port (Cloud Run will route traffic to this port)
 EXPOSE 8080
 
