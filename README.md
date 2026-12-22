@@ -63,7 +63,24 @@ uvicorn main:app --host 127.0.0.1 --port 8000
 ```
 
 - Interactive Swagger UI: `http://127.0.0.1:8000/docs`
+- OpenAPI 3.1 specification: [`openapi.json`](openapi.json) (regenerated via `python export_openapi.py`)
 - Health check endpoint: `http://127.0.0.1:8000/health`
+
+### 3. Run Locally with Docker
+
+The container image builds on `python:3.10-slim`, runs as a dedicated non-root user (`appuser`), and exposes port `8080`:
+
+```bash
+docker build -t clinical-text-engine .
+docker run --rm -p 8080:8080 clinical-text-engine
+```
+
+### 4. Local Test Suite & Linting
+
+```bash
+ruff check .
+pytest -v
+```
 
 ---
 
@@ -142,8 +159,8 @@ In isolated local ASGI testing across 50 concurrent synthetic clinical notes (`c
 
 - **Name, Contact & Facility Regex Scope:** Name redaction requires an explicit title prefix (`Patient`, `Dr.`, `Paziente`, etc.) followed by capitalized tokens (supporting hyphens, apostrophes, and NFC-normalized Unicode diacritics); unprefixed names, all-uppercase names, and free-form street addresses are **not** captured.
 - **Chunking & Input Limits:** `chunk_text()` splits on paragraphs, sentences, whitespace, and hard character slices for unbroken tokens exceeding `max_tokens`, guaranteeing `len(chunk.text) <= max_tokens`. Requests exceeding `100,000` characters are rejected with `HTTP 422`.
-- **Optional Proxy Secret:** Setting `RAPIDAPI_PROXY_SECRET` enforces constant-time verification of the `X-RapidAPI-Proxy-Secret` header; when unset, requests are accepted normally for backward compatibility.
-- **Local Verification & Deployment Notes:** Run `pytest -v` and `ruff check .` locally against the ASGI app. `Dockerfile` uses `python:3.10-slim` (`PORT=8080`, non-root `appuser`), `.python-version` specifies `3.11`, and `project.toml` targets Google Cloud Buildpacks (`3.13.x`), while `main.handler = Mangum(app)` supports AWS Lambda. When running [`stress_test.py`](stress_test.py) locally, point `CLINICAL_API_URL` to `http://127.0.0.1:8000/api/v1/clinical-sanitize` and keep TLS verification enabled for any remote HTTPS endpoint. Always test exclusively with synthetic data.
+- **Application Security & Log Hygiene:** Input payloads are capped at `100,000` characters (`HTTP 422`), custom `422`/`500` handlers strip raw `"input"` payloads and log only structured error types so raw clinical text is never emitted in logs or HTTP error responses, and setting `RAPIDAPI_PROXY_SECRET` enables opt-in constant-time verification of `X-RapidAPI-Proxy-Secret`.
+- **Source-Only Status & Cloud Deployment Reference:** No public Cloud Run or RapidAPI hosted instance is currently active; the project is maintained for local reproducibility via FastAPI, OpenAPI 3.1, and Docker. Cloud packaging files (`Dockerfile`, `project.toml` for Google Cloud Buildpacks, `main.handler = Mangum(app)` for AWS Lambda, and the manual `workflow_dispatch` `.github/workflows/rapidapi-sync.yml` spec-sync workflow) are preserved as reference configurations for self-hosted deployments. When running [`stress_test.py`](stress_test.py) locally, set `CLINICAL_API_URL=http://127.0.0.1:8000/api/v1/clinical-sanitize` and test exclusively with synthetic data.
 
 ---
 
