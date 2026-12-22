@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="640" viewBox="0 0 1280 640" role="img" aria-labelledby="svg-title svg-desc">
+  <title id="svg-title">Clinical Text Engine — Rule-based clinical de-identification &amp; normalization API</title>
+  <desc id="svg-desc">Cover banner for Clinical Text Engine showing a redacted clinical note wireframe.</desc>
+  <defs>
+    <pattern id="grid" width="48" height="48" patternUnits="userSpaceOnUse">
+      <path d="M48 0H0V48" fill="none" stroke="#1e293b" stroke-width="1"/>
+    </pattern>
+  </defs>
+  <rect width="100%" height="100%" fill="#0b1120"/>
+  <rect width="100%" height="100%" fill="url(#grid)"/>
+  <g font-family="'Segoe UI', Inter, -apple-system, BlinkMacSystemFont, 'DejaVu Sans', sans-serif">
+    <rect x="64" y="175" width="5" height="24" fill="#2dd4bf"/>
+    <text x="82" y="194" font-size="18" font-weight="600" letter-spacing="3" fill="#2dd4bf">CLOUD-NATIVE NLP · PRIVACY</text>
+    <text x="64" y="300" font-size="58" font-weight="bold" fill="#f1f5f9">Clinical Text Engine</text>
+    <text x="64" y="360" font-size="23" fill="#cbd5e1">Rule-based clinical de-identification &amp; normalization API</text>
+    <text x="64" y="576" font-size="16" font-weight="500" letter-spacing="2" fill="#94a3b8">NICOLA MASTROMARINO</text>
+  </g>
+  <g transform="translate(905,205)">
+      <g fill="none" stroke="#2dd4bf" stroke-width="3" stroke-linejoin="round">
+        <rect x="30" y="10" width="260" height="220" rx="8" fill="#111827"/>
+        <path d="M55 45H265" stroke="#64748b"/>
+        <path d="M55 75H265" stroke="#64748b"/>
+        <path d="M55 105H265" stroke="#64748b"/>
+        <path d="M55 135H265" stroke="#64748b"/>
+        <path d="M55 165H265" stroke="#64748b"/>
+        <path d="M55 195H265" stroke="#64748b"/>
+        <rect x="100" y="36" width="90" height="18" rx="3" fill="#2dd4bf" stroke="none"/>
+        <rect x="55" y="96" width="65" height="18" rx="3" fill="#2dd4bf" stroke="none"/>
+        <rect x="175" y="156" width="90" height="18" rx="3" fill="#2dd4bf" stroke="none"/>
+      </g>
+    </g>
+</svg>
