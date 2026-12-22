@@ -1,211 +1,150 @@
-# Clinical Text De-Identification & Normalization Engine 🩺🔒
+![Clinical Text Engine — Rule-based clinical de-identification and normalization API](docs/assets/cover.png)
 
-[![License: MIT](https://img.shields.io/github/license/NicolaM99/clinical-text-de-identification-normalization-engine?style=flat-square&color=blue)](LICENSE)
-[![CI/CD Sync](https://img.shields.io/github/actions/workflow/status/NicolaM99/clinical-text-de-identification-normalization-engine/rapidapi-sync.yml?branch=main&label=RapidAPI%20Sync&style=flat-square)](https://github.com/NicolaM99/clinical-text-de-identification-normalization-engine/actions)
-[![Python Version](https://img.shields.io/badge/Python-3.11%20%7C%203.13-brightgreen?style=flat-square)](#)
-[![FastAPI](https://img.shields.io/badge/FastAPI-0.111%2B-009688?style=flat-square&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com)
-[![Cloud Run](https://img.shields.io/badge/GCP%20Cloud%20Run-Deployed-blue?style=flat-square&logo=google-cloud&logoColor=white)](#)
+# Clinical Text De-Identification & Normalization Engine
 
-An ultra-fast, serverless-optimized, and production-ready Clinical NLP engine. It is designed specifically for sanitizing, expanding abbreviations, and chunking raw, unstructured clinical notes. This engine acts as a secure pre-processing gateway for downstream Retrieval-Augmented Generation (RAG) pipelines, LLMs, or medical vector databases, preventing the leakage of Protected Health Information (PHI) to third-party AI models.
+A lightweight, rule-based **FastAPI** preprocessing service for redacting common identifier patterns, expanding clinical shorthand abbreviations, and splitting unstructured clinical notes into character-bounded chunks for downstream NLP or RAG experimentation.
+
+[Implementation](main.py) · [OpenAPI Schema](openapi.json) · [Stress Test](stress_test.py) · [MIT License](LICENSE)
 
 ---
 
-## 🚀 Key Features
+## Overview
 
-- **Zero-Cold-Start Architecture**: Replaces heavy neural models (SpaCy, HuggingFace, transformers) with highly optimized, pre-compiled regular expressions and in-memory key-value lookups.
-- **Ultra-Low Latency**: Processes notes and redacts data with an average execution time under **10ms** (excluding network transit).
-- **HIPAA & MIMIC-III Compliance**: Redacts names, dates, SSNs, Italian Tax IDs (Codice Fiscale), hospital names, and contact details into standard tokens (e.g., `[REDACTED_NAME]`, `[REDACTED_DATE]`).
-- **Medical Abbreviation Expansion**: Automatically normalizes standard shorthand clinical jargon in-memory (e.g., `HTN` -> `hypertension`, `BID` -> `twice a day`).
-- **Boundary-Aware Chunking**: Structurally chunks text respecting paragraph and sentence boundaries below user-defined limits (e.g., `max_tokens=500`).
-- **Cloud Native**: Out-of-the-box support for AWS Lambda (via `Mangum`) and Google Cloud Run.
+Rather than loading neural sequence-labeling models, this service uses pre-compiled regular expressions, an in-memory dictionary of clinical abbreviations, and deterministic paragraph/sentence chunking. It includes a `Mangum` ASGI adapter for AWS Lambda packaging and container/Buildpack configurations (`Dockerfile`, `project.toml`).
+
+> **Scope & Compliance Notice:** This project is a deterministic rule-based prototype, **not** a certified HIPAA or GDPR de-identification solution, and does **not** guarantee complete removal of Protected Health Information (PHI). Do not use it as a standalone privacy control on real patient records.
 
 ---
 
-## 📋 Table of Contents
+## Features & Rule Catalog
 
-- [Clinical Abbreviation Reference](#-clinical-abbreviation-reference)
-- [Local Development & Setup](#-local-development--setup)
-- [API Documentation](#-api-documentation)
-- [Client Integration Examples](#-client-integration-examples)
-- [Serverless Deployment Guide](#-serverless-deployment-guide)
-- [License](#-license)
+- **Pattern-Based Redaction:** Replaces matched patterns with four standardized placeholder tokens:
+  - `[REDACTED_ID]` — US SSN formats (`\d{3}-\d{2,3}-\d{4}`), Italian tax codes (*Codice Fiscale*), and labeled numeric identifiers (`MRN`, `SSN`, `ID`, `Patient ID`, `Record No`, `No.`, `Codice Paziente`).
+  - `[REDACTED_NAME]` — Title-prefixed capitalized names (`Patient`, `Doctor`, `Physician`, `Dr.`, `Mr.`, `Mrs.`, `Ms.`, `Name`, `Paziente`, `Medico`, `Dr.ssa`).
+  - `[REDACTED_DATE]` — Numeric (`MM/DD/YYYY`, `YYYY-MM-DD`) and written English dates (`Month DD, YYYY` / `DD Month YYYY`).
+  - `[REDACTED_HOSPITAL]` — Facility phrases ending in `Hospital`, `Clinic`, `Medical Center`, `Sanatorio`, `Ospedale`, `Policlinico`, or `Clinica`.
+- **Clinical Shorthand Normalization:** Case-insensitive word-boundary expansion across **28 shorthand patterns** (`27` canonical medical expansions).
+- **Boundary-Aware Character Chunking:** Splits sanitized text along paragraph (`\n\n`), sentence (`.!?`), and whitespace boundaries up to a configurable character budget.
 
----
+### Supported Clinical Abbreviations
 
-## 🩺 Clinical Abbreviation Reference
-
-The engine normalizes 28+ clinical shorthands dynamically during text processing:
-
-| Abbreviation | Expanded Definition | Category |
-|---|---|---|
-| `HTN` | hypertension | Condition |
-| `DM` | diabetes mellitus | Condition |
-| `CAD` | coronary artery disease | Condition |
-| `CHF` | congestive heart failure | Condition |
-| `CKD` | chronic kidney disease | Condition |
-| `COPD` | chronic obstructive pulmonary disease | Condition |
-| `BID` | twice a day | Dosage Frequency |
-| `QD` | once a day | Dosage Frequency |
-| `QHS` | at bedtime | Dosage Frequency |
-| `PRN` | as needed | Dosage Frequency |
-| `SOB` | shortness of breath | Symptom |
-| `Dx` / `Tx` / `Rx` / `Hx` | diagnosis / treatment / prescription / history | Clinical Process |
+| Category | Shorthand -> Expanded Form |
+| :--- | :--- |
+| **Conditions** | `HTN` -> hypertension · `DM` -> diabetes mellitus · `CAD` -> coronary artery disease · `CHF` -> congestive heart failure · `CKD` -> chronic kidney disease · `COPD` -> chronic obstructive pulmonary disease · `GERD` -> gastroesophageal reflux disease · `UTI` -> urinary tract infection |
+| **Dosage & Frequency** | `BID` -> twice a day · `TID` -> three times a day · `QID` -> four times a day · `QD` -> once a day · `QHS` -> at bedtime · `PRN` -> as needed |
+| **Administration Routes** | `PO` -> by mouth · `IV` -> intravenous · `IM` -> intramuscular · `SUBQ` / `s.c.` -> subcutaneous |
+| **Vitals, Care & Process** | `BP` -> blood pressure · `HR` -> heart rate · `SOB` -> shortness of breath · `ICU` -> intensive care unit · `ER` -> emergency room · `Dx` -> diagnosis · `Tx` -> treatment · `Rx` -> prescription · `Hx` -> history |
 
 ---
 
-## 💻 Local Development & Setup
+## Local Development & Setup
 
-### Prerequisites
-- Python 3.11 or 3.13
-- Pip (Python Package Manager)
+### 1. Install Dependencies
 
-### 1. Installation
-Clone the repository and install the dependencies:
+Requires Python `3.11+`:
+
 ```bash
 git clone https://github.com/NicolaM99/clinical-text-de-identification-normalization-engine.git
 cd clinical-text-de-identification-normalization-engine
 python -m venv .venv
-source .venv/bin/activate  # On Windows: .venv\Scripts\activate
+# Linux / macOS:
+source .venv/bin/activate
+# Windows PowerShell:
+# .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
 ```
 
-### 2. Run Local Development Server
-Spin up the FastAPI server using Uvicorn:
-```bash
-uvicorn main:app --host 127.0.0.1 --port 8000 --reload
-```
-Access the interactive OpenAPI swagger documentation at `http://127.0.0.1:8000/docs`.
+### 2. Run the FastAPI Server
 
-### 3. Run Benchmarks & Stress Tests
-Execute the concurrent asynchronous stress-testing suite:
 ```bash
-python stress_test.py
+uvicorn main:app --host 127.0.0.1 --port 8000
 ```
-This script generates 50 synthetic medical notes, fires them concurrently via `httpx`, executes assertions on correctness, and outputs performance statistics.
+
+- Interactive Swagger UI: `http://127.0.0.1:8000/docs`
+- Health check endpoint: `http://127.0.0.1:8000/health`
 
 ---
 
-## 📡 API Documentation
+## API Reference
 
-### POST `/api/v1/clinical-sanitize`
-Sanitizes a clinical note by removing PII/PHI, expanding abbreviations, and chunking the resulting text.
+### `GET /health`
 
-#### Request Headers
-- `Content-Type: application/json`
+Returns service health and UTC timestamp (`{"status": "healthy", "timestamp": "..."}`).
 
-#### Request Body
-- `clinical_note` (string, Required): The raw clinical text.
-- `max_tokens` (integer, Optional, Default: `500`): Maximum character length per chunk. Range: `50` to `5000`.
+### `POST /api/v1/clinical-sanitize`
 
-*Request JSON Example:*
-```json
-{
-  "clinical_note": "Patient: John Doe, 45yo male, presented to Boston Medical Center on 10/12/2021. SSN: 000-12-3456. Complaining of SOB.",
-  "max_tokens": 500
-}
+Redacts matched identifier patterns, expands recognized clinical abbreviations, and segments the resulting text.
+
+#### Request Body (`application/json`)
+
+| Field | Type | Constraints / Default | Semantics |
+| :--- | :--- | :--- | :--- |
+| `clinical_note` | `string` | *Required*, non-empty | Raw clinical note text (whitespace-only inputs return `HTTP 400`). |
+| `max_tokens` | `integer` | Optional, default `500` (`50`–`5000`) | **Character-length budget (`max_chars`) per output chunk** (named `max_tokens` for API compatibility; measures UTF-8 string length in characters, not LLM subword tokens. Empty/null values coerce to `500`; out-of-range integers return `HTTP 422`). |
+
+#### Verified Local Request & Response Example
+
+```bash
+curl --request POST \
+  --url http://127.0.0.1:8000/api/v1/clinical-sanitize \
+  --header 'Content-Type: application/json' \
+  --data '{
+    "clinical_note": "Patient: John Doe. Date: 10/12/2021. SSN: 000-12-3456. Presenting with HTN and SOB.",
+    "max_tokens": 500
+  }'
 ```
 
-#### Response Body
-- `status` (string): Operation outcome (`success`).
-- `metadata` (object): Statistics detailing characters processed and chunks created.
-- `sanitized_text` (string): The completely sanitized and expanded medical text.
-- `normalized_terms_found` (array of strings): Abbreviation acronyms detected and expanded.
-- `chunks` (array of objects): Boundary-aware text splits for embedding/RAG.
-
-*Response JSON Example:*
 ```json
 {
   "status": "success",
   "metadata": {
-    "processed_chars": 111,
+    "processed_chars": 83,
     "chunks_count": 1
   },
-  "sanitized_text": "Patient: [REDACTED_NAME], 45yo male, presented to [REDACTED_HOSPITAL] on [REDACTED_DATE]. SSN: [REDACTED_ID]. Complaining of shortness of breath.",
+  "sanitized_text": "Patient: [REDACTED_NAME]. Date: [REDACTED_DATE]. SSN: [REDACTED_ID]. Presenting with Hypertension and shortness of breath.",
   "normalized_terms_found": [
+    "HTN",
     "SOB"
   ],
   "chunks": [
     {
       "chunk_id": 1,
-      "text": "Patient: [REDACTED_NAME], 45yo male, presented to [REDACTED_HOSPITAL] on [REDACTED_DATE]. SSN: [REDACTED_ID]. Complaining of shortness of breath."
+      "text": "Patient: [REDACTED_NAME]. Date: [REDACTED_DATE]. SSN: [REDACTED_ID]. Presenting with Hypertension and shortness of breath."
     }
   ]
 }
 ```
 
----
+### Python (`httpx`) Client Example
 
-## 🛠️ Client Integration Examples
-
-### cURL
-```bash
-curl --request POST \
-  --url https://clinical-sanitizer-api-731921218341.europe-west1.run.app/api/v1/clinical-sanitize \
-  --header 'Content-Type: application/json' \
-  --data '{
-    "clinical_note": "Patient John Doe, presenting with HTN and DM.",
-    "max_tokens": 500
-  }'
-```
-
-### Python (httpx)
 ```python
 import httpx
 
-url = "https://clinical-sanitizer-api-731921218341.europe-west1.run.app/api/v1/clinical-sanitize"
+url = "http://127.0.0.1:8000/api/v1/clinical-sanitize"
 payload = {
-    "clinical_note": "Patient John Doe, presenting with HTN and DM.",
-    "max_tokens": 500
+    "clinical_note": "Patient: John Doe. Presenting with HTN and DM.",
+    "max_tokens": 500,
 }
 
-with httpx.Client() as client:
+with httpx.Client(timeout=10.0) as client:
     response = client.post(url, json=payload)
+    response.raise_for_status()
     print(response.json())
 ```
 
-### JavaScript (Axios)
-```javascript
-const axios = require('axios');
+---
 
-const options = {
-  method: 'POST',
-  url: 'https://clinical-sanitizer-api-731921218341.europe-west1.run.app/api/v1/clinical-sanitize',
-  headers: {'Content-Type': 'application/json'},
-  data: {
-    clinical_note: 'Patient John Doe, presenting with HTN and DM.',
-    max_tokens: 500
-  }
-};
+## Verification & Known Limitations
 
-axios.request(options).then((response) => {
-  console.log(response.data);
-}).catch((error) => {
-  console.error(error);
-});
-```
+In isolated local ASGI testing across 50 concurrent synthetic clinical notes (`concurrency = 10`), all 50 requests returned `HTTP 200` with ~13.6 ms mean local in-process execution time and 100% abbreviation expansion accuracy, while highlighting important **rule-based boundaries** users must account for:
+
+- **Name & Facility Regex Scope:** Name redaction requires an explicit title prefix (`Patient`, `Dr.`, `Paziente`, etc.) followed by space-separated capitalized words; unprefixed names, all-uppercase names, and hyphenated given names (`Jean-Pierre Doe`) are not fully captured. Conversely, the English/Italian facility suffix pattern (`[A-Za-z0-9\s']+(?:Hospital|Clinic|...)`) can consume preceding words in the same clause while leaving post-keyword Italian facility names (e.g., `Clinica <Name>`) unredacted.
+- **No Contact-Detail Patterns:** Telephone numbers, email addresses, and street addresses are **not** matched by `main.py`.
+- **Whitespace Chunk Splitting:** `chunk_text()` splits on paragraphs, sentences, and spaces; a single contiguous non-whitespace string exceeding `max_tokens` characters is emitted intact rather than split mid-token.
+- **Deployment & Test Configuration Notes:** `Dockerfile` uses `python:3.10-slim` (`PORT=8080`), `.python-version` specifies `3.11`, and `project.toml` targets Google Cloud Buildpacks (`3.13.x`), while `main.handler = Mangum(app)` supports AWS Lambda. When running [`stress_test.py`](stress_test.py) locally, point its target URL to `http://127.0.0.1:8000` and keep TLS verification enabled for any remote HTTPS endpoint. Always test exclusively with synthetic data.
 
 ---
 
-## ☁️ Serverless Deployment Guide
+## License
 
-### 1. Google Cloud Run (via Cloud Buildpacks)
-Our repository is fully optimized for GCP Cloud Buildpacks deployment using Python 3.13. Build settings are managed dynamically via `project.toml`.
-
-To deploy, simply link your repository to Google Cloud Run and configure build triggers on pushes to the `main` branch.
-
-### 2. AWS Lambda
-FastAPI applications run seamlessly on AWS Lambda using the pre-configured Mangum ASGI adapter:
-1. Package dependencies:
-   ```bash
-   pip install -r requirements.txt -t lib
-   cd lib && zip -r ../deployment_package.zip . && cd ..
-   zip -g deployment_package.zip main.py
-   ```
-2. Upload the `deployment_package.zip` to your AWS Lambda function.
-3. Set the Lambda Handler entrypoint to: `main.handler`.
-
----
-
-## ⚖️ License
-
-Distributed under the MIT License. See [LICENSE](LICENSE) for more information. 
+Distributed under the [MIT License](LICENSE).
